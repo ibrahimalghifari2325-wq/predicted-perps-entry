@@ -12,8 +12,8 @@ Entry for the make.fun bounty **Race a live crypto perps bot on predicted.gg for
 
 Slow confirmed trend, adapted from our earlier BTC Ledger trend logic:
 
-- Hourly closes for BTC/ETH/SOL perpetuals, seeded from Hyperliquid's public candle
-  API and extended from live mids polled every 5 minutes. The signal is
+- Hourly closes for BTC/ETH/SOL perpetuals, seeded from predicted.gg's own asset
+  price history and extended from live prices polled every 5 minutes. The signal is
   EMA(12h) vs EMA(48h); it must hold the same direction for 3 consecutive hourly
   evaluations before the target position changes. No chasing 15-minute moves.
 - Long or short with the trend, flat when the trend is weak. Per-symbol target

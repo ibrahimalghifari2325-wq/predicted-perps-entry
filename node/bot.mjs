@@ -1,8 +1,8 @@
 // Semeru Trend — live crypto perps bot for predicted-perps-week-01 (Node 22+, stdlib only).
 //
 // Strategy (adapted from our BTC Ledger trend logic): slow confirmed trend only.
-//  - Hourly closes seeded from Hyperliquid's public candle API, then one close per hour
-//    from live mids polled every 5 minutes. No chasing 15-minute moves: the signal is
+//  - Hourly closes seeded from predicted.gg's own asset price history, then one close
+//    per hour from live prices polled every 5 minutes. No chasing 15-minute moves: the signal is
 //    EMA(12h) vs EMA(48h) and must hold the same direction for 3 consecutive hourly
 //    evaluations before the target position changes.
 //  - Long or short with the trend, flat when the trend is weak. Per-symbol target
@@ -102,35 +102,39 @@ function ema(values, period) {
   return e;
 }
 
-/** Seed hourly closes from Hyperliquid public candles (no key needed). */
-async function seedHistory(state, symbol, ss) {
+/** Hourly price points from predicted.gg itself (same venue we trade on). */
+async function fetchPricePoints(state, symbol) {
   const coin = symbol.match(/^(.+)-PERP\.HYPERLIQUID$/)?.[1];
-  if (!coin) return;
-  const end = Date.now();
-  const start = end - (SLOW_H + 24) * 3600 * 1000;
-  const candles = await fetchJson('https://api.hyperliquid.xyz/info', {
-    method: 'POST',
-    body: JSON.stringify({ type: 'candleSnapshot', req: { coin, interval: '1h', startTime: start, endTime: end } }),
-  });
-  const closes = candles.map((c) => Number(c.c)).filter((n) => Number.isFinite(n) && n > 0);
+  if (!coin) return [];
+  const data = await api(state, `/v1/assets/crypto/${coin.toLowerCase()}/prices`);
+  return (data.points ?? [])
+    .map((p) => ({ at: Date.parse(p.at), price: Number(p.price) }))
+    .filter((p) => Number.isFinite(p.at) && Number.isFinite(p.price) && p.price > 0)
+    .sort((a, b) => a.at - b.at);
+}
+
+/** Seed hourly closes from predicted.gg price history. */
+async function seedHistory(state, symbol, ss) {
+  const points = await fetchPricePoints(state, symbol);
+  // One close per UTC hour: the last point inside each hour bucket.
+  const byHour = new Map();
+  for (const p of points) byHour.set(Math.floor(p.at / 3600000), p.price);
+  const hours = [...byHour.keys()].sort((a, b) => a - b);
+  const closes = hours.map((h) => byHour.get(h));
   if (closes.length >= SLOW_H) {
     ss.closes = closes.slice(-(SLOW_H + 24));
-    ss.lastHour = Math.floor(end / 3600000);
+    ss.lastHour = hours[hours.length - 1];
     console.log(`[${new Date().toISOString()}] ${symbol} seeded ${ss.closes.length} hourly closes`);
   }
 }
 
-async function fetchMids(symbols) {
-  const mids = await fetchJson('https://api.hyperliquid.xyz/info', {
-    method: 'POST',
-    body: JSON.stringify({ type: 'allMids' }),
-  });
+async function fetchMids(state, symbols) {
   const out = new Map();
-  for (const symbol of symbols) {
-    const coin = symbol.match(/^(.+)-PERP\.HYPERLIQUID$/)?.[1];
-    const mid = Number(mids[coin]);
-    if (Number.isFinite(mid) && mid > 0) out.set(symbol, mid);
-  }
+  await Promise.all(symbols.map(async (symbol) => {
+    const points = await fetchPricePoints(state, symbol);
+    const last = points[points.length - 1];
+    if (last) out.set(symbol, last.price);
+  }));
   return out;
 }
 
@@ -165,7 +169,7 @@ async function step(state) {
   const [account, posList, mids] = await Promise.all([
     api(state, '/v1/account'),
     api(state, '/v1/positions'),
-    fetchMids(state.symbols),
+    fetchMids(state, state.symbols),
   ]);
   const equity = Number(account.equity ?? 0);
   if (!Number.isFinite(equity) || equity <= 0) throw new Error('Account equity unavailable or non-positive');
